@@ -1,0 +1,520 @@
+<!DOCTYPE html>
+<html lang="de">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+    <title>WarioWare: Plattmacher</title>
+    <style>
+        body {
+            margin: 0;
+            padding: 0;
+            background-color: #222;
+            display: flex;
+            justify-content: center;
+            align-items: center;
+            min-height: 100vh;
+            font-family: 'Courier New', Courier, monospace;
+            touch-action: none;
+            overflow: hidden;
+        }
+
+        #ds-console {
+            display: flex;
+            flex-direction: column;
+            gap: 12px;
+            background-color: #000;
+            padding: 10px;
+            border-radius: 15px;
+            box-shadow: 0 10px 30px rgba(0,0,0,0.8);
+        }
+
+        canvas {
+            display: block;
+            width: 100%;
+            max-width: 512px;
+            aspect-ratio: 4 / 3;
+            background-color: #11a828;
+            image-rendering: pixelated;
+            cursor: pointer;
+        }
+
+        .screen-container {
+            position: relative;
+        }
+
+        /* Scanline-Effekt für den Retro-DS-Look */
+        .scanlines::after {
+            content: " ";
+            display: block;
+            position: absolute;
+            top: 0;
+            left: 0;
+            bottom: 0;
+            right: 0;
+            background: linear-gradient(
+                to bottom,
+                rgba(255,255,255,0),
+                rgba(255,255,255,0) 50%,
+                rgba(0,0,0,0.1) 50%,
+                rgba(0,0,0,0.1)
+            );
+            background-size: 100% 4px;
+            pointer-events: none;
+        }
+    </style>
+</head>
+<body>
+
+    <div id="ds-console">
+        <div class="screen-container scanlines">
+            <canvas id="topScreen" width="256" height="192"></canvas>
+        </div>
+        <div class="screen-container scanlines">
+            <canvas id="bottomScreen" width="256" height="192"></canvas>
+        </div>
+    </div>
+
+    <script>
+        const topCanvas = document.getElementById('topScreen');
+        const botCanvas = document.getElementById('bottomScreen');
+        const ctxTop = topCanvas.getContext('2d');
+        const ctxBot = botCanvas.getContext('2d');
+
+        ctxTop.imageSmoothingEnabled = false;
+        ctxBot.imageSmoothingEnabled = false;
+
+        // --- Globale Spiel-Variablen ---
+        let gameState = 'START_SCREEN'; // START_SCREEN, INTERMISSION, COMMAND, PLAYING, RESULT, GAME_OVER
+        let score = 0;
+        let lives = 4;
+        let speedMultiplier = 1.0;
+        let difficulty = 1;
+        
+        let stateTimer = 0;
+        let showSpeedUpText = false;
+
+        // --- Minispiel Variablen ---
+        const BASE_DURATION = 4000;
+        let gameTimer = 0;
+        let lastTime = 0;
+
+        let footX = 128;
+        let footY = 35;
+        let footDirection = 1;
+        let isStomping = false;
+        let canX = 128;
+        let canY = 140;
+        let isCanCrushed = false;
+        let resultMsg = "";
+        let resultColor = "";
+
+        // --- Hilfsfunktionen zum Zeichnen ---
+        function drawPixelText(ctx, text, x, y, size, color, shadowColor = '#000', align = 'left') {
+            ctx.font = `bold ${size}px 'Courier New', monospace`;
+            ctx.textAlign = align;
+            ctx.fillStyle = shadowColor;
+            ctx.fillText(text, x + 2, y + 2);
+            ctx.fillStyle = color;
+            ctx.fillText(text, x, y);
+            ctx.textAlign = 'left'; // Reset
+        }
+
+        // Zeichnet das Wario-Bomben-Logo (wird auch für die Leben genutzt)
+        function drawWarioLogo(ctx, cx, cy, scale = 1) {
+            ctx.save();
+            ctx.translate(cx, cy);
+            ctx.scale(scale, scale);
+            
+            ctx.fillStyle = '#FFFFFF';
+            ctx.beginPath(); ctx.arc(0, 10, 32, 0, Math.PI * 2); ctx.fill();
+            
+            ctx.beginPath();
+            for(let i=0; i<8; i++) {
+                let r = i % 2 === 0 ? 40 : 15;
+                let a = (i * Math.PI * 2 / 8) - Math.PI/2;
+                ctx.lineTo(Math.cos(a)*r, Math.sin(a)*r - 20);
+            }
+            ctx.fill();
+
+            ctx.fillStyle = '#006c00';
+            ctx.beginPath(); ctx.arc(0, 10, 28, 0, Math.PI * 2); ctx.fill();
+
+            ctx.fillStyle = '#FFFFFF';
+            ctx.beginPath();
+            ctx.arc(0, 15, 20, 0, Math.PI, false);
+            ctx.lineTo(20, 5); ctx.lineTo(10, 15); ctx.lineTo(0, 5);
+            ctx.lineTo(-10, 15); ctx.lineTo(-20, 5); ctx.fill();
+            
+            ctx.strokeStyle = '#006c00';
+            ctx.lineWidth = 2;
+            for(let i=-1; i<=1; i++) {
+                ctx.beginPath(); ctx.moveTo(i*8, 15); ctx.lineTo(i*8, 30); ctx.stroke();
+            }
+            ctx.restore();
+        }
+
+        // --- Top Screen Render Logik ---
+        function drawTopScreen() {
+            // Hintergrund
+            ctxTop.fillStyle = '#11a828';
+            ctxTop.fillRect(0, 0, 256, 192);
+
+            // Punkte (Polka Dots) im Hintergrund
+            ctxTop.fillStyle = '#21c139';
+            for (let r = 0; r < 5; r++) {
+                for (let c = 0; c < 7; c++) {
+                    ctxTop.beginPath();
+                    ctxTop.arc(c * 30 + 10, r * 30 + 10, 12, 0, Math.PI * 2);
+                    ctxTop.fill();
+                }
+            }
+
+            if (gameState === 'START_SCREEN' || gameState === 'PLAYING' || gameState === 'COMMAND' || gameState === 'RESULT') {
+                // Klassischer D.I.Y Screen
+                ctxTop.save();
+                ctxTop.translate(180, 80);
+                ctxTop.fillStyle = '#0c8a1b';
+                ctxTop.beginPath();
+                for (let i = 0; i < 10; i++) {
+                    const angle = (i * Math.PI * 2) / 10;
+                    const nextAngle = ((i + 1) * Math.PI * 2) / 10;
+                    const midAngle = angle + (nextAngle - angle) / 2;
+                    ctxTop.lineTo(Math.cos(angle) * 150, Math.sin(angle) * 150);
+                    ctxTop.lineTo(Math.cos(midAngle) * 20, Math.sin(midAngle) * 20);
+                }
+                ctxTop.fill();
+                ctxTop.restore();
+
+                drawWarioLogo(ctxTop, 180, 80);
+                drawPixelText(ctxTop, "Plattmacher", 10, 25, 18, '#FFFFFF');
+                ctxTop.font = "bold 12px 'Courier New', monospace";
+                ctxTop.fillStyle = '#65e076';
+                ctxTop.fillText("WarioWare: D.I.Y.", 20, 80);
+                drawPixelText(ctxTop, "Mona", 205, 180, 16, '#FFFFFF');
+
+            } else if (gameState === 'INTERMISSION' || gameState === 'GAME_OVER') {
+                // Zwischenbildschirm: Punkte und Leben anzeigen
+                ctxTop.fillStyle = 'rgba(0, 0, 0, 0.7)';
+                ctxTop.fillRect(0, 0, 256, 192);
+
+                if (gameState === 'GAME_OVER') {
+                    drawPixelText(ctxTop, "SPIEL VORBEI", 128, 60, 24, '#FF5555', '#000', 'center');
+                    drawPixelText(ctxTop, `ENDSTAND: ${score}`, 128, 100, 20, '#FFFFFF', '#000', 'center');
+                    
+                    // Blinkender Text
+                    if (Math.floor(Date.now() / 500) % 2 === 0) {
+                        drawPixelText(ctxTop, "KLICK ZUM START", 128, 160, 14, '#FFFF00', '#000', 'center');
+                    }
+                } else {
+                    // Score
+                    drawPixelText(ctxTop, score.toString().padStart(3, '0'), 128, 80, 48, '#FFFFFF', '#000', 'center');
+
+                    // Tempo Hoch Anzeige
+                    if (showSpeedUpText && Math.floor(Date.now() / 150) % 2 === 0) {
+                        drawPixelText(ctxTop, "SCHNELLER!", 128, 120, 20, '#FF5555', '#FFFFFF', 'center');
+                    }
+
+                    // Leben zeichnen
+                    const startX = 128 - ((4 * 30) / 2) + 15;
+                    for (let i = 0; i < 4; i++) {
+                        if (i < lives) {
+                            drawWarioLogo(ctxTop, startX + (i * 30), 160, 0.3);
+                        } else {
+                            // Verlorenes Leben (grau/dunkel)
+                            ctxTop.save();
+                            ctxTop.globalAlpha = 0.3;
+                            drawWarioLogo(ctxTop, startX + (i * 30), 160, 0.3);
+                            ctxTop.restore();
+                        }
+                    }
+                }
+            }
+        }
+
+        // --- Bottom Screen Render Logik ---
+        function drawBottomScreen() {
+            ctxBot.fillStyle = '#11a828';
+            ctxBot.fillRect(0, 0, 256, 192);
+
+            // Minispiel-Rahmen
+            ctxBot.fillStyle = '#ffb400';
+            ctxBot.beginPath(); ctxBot.roundRect(15, 30, 226, 130, 5); ctxBot.fill();
+            ctxBot.fillStyle = '#ffe744';
+            ctxBot.beginPath(); ctxBot.roundRect(18, 33, 220, 124, 2); ctxBot.fill();
+            ctxBot.fillStyle = '#000000';
+            ctxBot.fillRect(21, 36, 214, 118);
+            ctxBot.fillStyle = '#ffffff';
+            ctxBot.fillRect(23, 38, 210, 114);
+
+            if (gameState === 'START_SCREEN') {
+                drawPixelText(ctxBot, "KLICKEN", 128, 90, 20, '#000000', 'transparent', 'center');
+                drawPixelText(ctxBot, "ZUM STARTEN", 128, 115, 20, '#000000', 'transparent', 'center');
+                return;
+            }
+
+            if (gameState === 'INTERMISSION' || gameState === 'GAME_OVER') {
+                // Rauschen / leerer Screen während der Pause
+                ctxBot.fillStyle = '#888';
+                ctxBot.fillRect(23, 38, 210, 114);
+                return;
+            }
+
+            // Spielelemente zeichnen
+            drawCan(ctxBot, canX, canY, isCanCrushed);
+            drawFoot(ctxBot, footX, footY);
+            
+            // Timer zeichnen
+            const currentDuration = BASE_DURATION / speedMultiplier;
+            const timePercent = Math.max(0, gameTimer / currentDuration);
+            drawTimer(ctxBot, timePercent);
+
+            // UI Overlays
+            if (gameState === 'COMMAND') {
+                // Kurzes "MACH PLATT!" vor dem Spiel
+                const scale = 1 + Math.sin(stateTimer * 10) * 0.1;
+                ctxBot.save();
+                ctxBot.translate(128, 95);
+                ctxBot.scale(scale, scale);
+                drawPixelText(ctxBot, "MACH PLATT!", 0, 0, 24, '#FFFFFF', '#FF0000', 'center');
+                ctxBot.restore();
+            }
+
+            if (gameState === 'RESULT') {
+                ctxBot.fillStyle = 'rgba(0,0,0,0.5)';
+                ctxBot.fillRect(23, 38, 210, 114);
+                drawPixelText(ctxBot, resultMsg, 128, 95, 24, resultColor, '#000', 'center');
+            }
+        }
+
+        // Elemente Zeichnen
+        function drawTimer(ctx, percent) {
+            const yPos = 175;
+            ctx.strokeStyle = '#FFFFFF'; ctx.lineWidth = 2;
+            ctx.beginPath(); ctx.moveTo(35, yPos + 5); ctx.lineTo(240, yPos + 5); ctx.stroke();
+
+            ctx.save();
+            ctx.translate(25, yPos);
+            ctx.fillStyle = '#000'; ctx.beginPath(); ctx.arc(0, 5, 12, 0, Math.PI*2); ctx.fill();
+            ctx.fillStyle = '#3b2d6a'; ctx.beginPath(); ctx.arc(0, 5, 10, 0, Math.PI*2); ctx.fill();
+            ctx.fillStyle = '#FFF';
+            ctx.beginPath();
+            ctx.moveTo(-6, 8); ctx.lineTo(-3, 4); ctx.lineTo(0, 8); ctx.lineTo(3, 4); ctx.lineTo(6, 8);
+            ctx.lineTo(6, 12); ctx.lineTo(3, 8); ctx.lineTo(0, 12); ctx.lineTo(-3, 8); ctx.lineTo(-6, 12);
+            ctx.fill();
+            ctx.restore();
+
+            if (percent > 0) {
+                const sparkX = 35 + (205 * percent);
+                ctx.fillStyle = '#ED1C24'; ctx.beginPath(); ctx.arc(sparkX, yPos + 5, 4, 0, Math.PI * 2); ctx.fill();
+                ctx.fillStyle = '#fdb103'; ctx.beginPath(); ctx.arc(sparkX, yPos + 5, 2, 0, Math.PI * 2); ctx.fill();
+            }
+        }
+
+        function drawFoot(ctx, x, y) {
+            ctx.save();
+            ctx.translate(x, y);
+            const skinColor = '#F9C077';
+            
+            ctx.strokeStyle = '#000000'; ctx.lineWidth = 2; ctx.fillStyle = skinColor;
+            ctx.beginPath();
+            ctx.moveTo(-15, 0); ctx.lineTo(-15, 30); ctx.lineTo(-25, 45); ctx.lineTo(-20, 55); 
+            ctx.lineTo(35, 55); ctx.lineTo(40, 48); ctx.lineTo(35, 42); ctx.lineTo(20, 38); 
+            ctx.lineTo(5, 30); ctx.lineTo(5, 0); ctx.closePath();
+            ctx.fill(); ctx.stroke();
+
+            ctx.fillStyle = '#000000';
+            ctx.fillRect(-10, 10, 2, 4); ctx.fillRect(-2, 15, 2, 4); ctx.fillRect(-8, 25, 2, 4);
+            ctx.fillRect(-12, 5, 2, 4); ctx.fillRect(0, 22, 2, 4);
+
+            ctx.beginPath(); ctx.moveTo(-5, 45); ctx.lineTo(-5, 40); ctx.stroke();
+            ctx.restore();
+        }
+
+        function drawCan(ctx, x, y, isCrushed) {
+            ctx.save(); ctx.translate(x, y);
+            ctx.strokeStyle = '#000000'; ctx.lineWidth = 2;
+
+            if (!isCrushed) {
+                ctx.fillStyle = '#F19827';
+                ctx.fillRect(-15, -20, 30, 40); ctx.strokeRect(-15, -20, 30, 40);
+
+                ctx.fillStyle = '#FFFFFF';
+                ctx.beginPath(); ctx.moveTo(-15, -5); ctx.lineTo(-5, -20); ctx.lineTo(15, -20); ctx.lineTo(-15, 15); ctx.fill();
+                ctx.beginPath(); ctx.moveTo(-15, 20); ctx.lineTo(15, -15); ctx.lineTo(15, 0); ctx.lineTo(0, 20); ctx.fill();
+
+                ctx.strokeRect(-15, -20, 30, 40);
+                ctx.fillStyle = '#A1A1A1';
+                ctx.fillRect(-16, -22, 32, 4); ctx.strokeRect(-16, -22, 32, 4);
+                ctx.fillRect(-16, 18, 32, 4); ctx.strokeRect(-16, 18, 32, 4);
+            } else {
+                ctx.fillStyle = '#F19827';
+                ctx.beginPath(); ctx.moveTo(-22, 10); ctx.lineTo(-15, 15); ctx.lineTo(15, 15);
+                ctx.lineTo(22, 10); ctx.lineTo(18, 20); ctx.lineTo(-18, 20); ctx.closePath();
+                ctx.fill(); ctx.stroke();
+                
+                ctx.fillStyle = '#A1A1A1';
+                ctx.fillRect(-20, 18, 40, 4); ctx.strokeRect(-20, 18, 40, 4);
+                ctx.fillRect(-18, 8, 36, 4); ctx.strokeRect(-18, 8, 36, 4);
+            }
+            ctx.restore();
+        }
+
+        // --- Spiel Logik (State Machine) ---
+        function initNewGame() {
+            score = 0;
+            lives = 4;
+            speedMultiplier = 1.0;
+            difficulty = 1;
+            startIntermission();
+        }
+
+        function startIntermission() {
+            gameState = 'INTERMISSION';
+            stateTimer = 1.5; // 1.5 Sekunden Pause
+            
+            // Check Speed Up / Difficulty Up
+            showSpeedUpText = false;
+            if (score > 0 && score % 4 === 0) {
+                speedMultiplier += 0.2;
+                showSpeedUpText = true;
+                stateTimer = 2.0; // Etwas länger anzeigen
+                if (difficulty < 3 && score % 8 === 0) {
+                    difficulty++; // Fuß bewegt sich unvorhersehbarer
+                }
+            }
+        }
+
+        function setupMicrogame() {
+            gameTimer = BASE_DURATION / speedMultiplier;
+            
+            // Zufällige Startposition für die Dose
+            canX = 70 + Math.random() * 110; 
+            
+            footX = 128;
+            footY = 35;
+            footDirection = Math.random() > 0.5 ? 1 : -1;
+            isStomping = false;
+            isCanCrushed = false;
+
+            gameState = 'COMMAND';
+            stateTimer = 0.6; // Zeigt "MACH PLATT!" für 0.6s
+        }
+
+        function update(deltaTime) {
+            const dtSec = deltaTime / 1000;
+
+            if (gameState === 'INTERMISSION') {
+                stateTimer -= dtSec;
+                if (stateTimer <= 0) {
+                    setupMicrogame();
+                }
+            } 
+            else if (gameState === 'COMMAND') {
+                stateTimer -= dtSec;
+                if (stateTimer <= 0) {
+                    gameState = 'PLAYING';
+                }
+            }
+            else if (gameState === 'PLAYING') {
+                gameTimer -= deltaTime;
+                
+                // Zeit abgelaufen
+                if (gameTimer <= 0 && !isStomping) {
+                    gameTimer = 0;
+                    endMicrogame(false);
+                    return;
+                }
+
+                // Fuß Bewegung
+                if (!isStomping) {
+                    // Grundgeschwindigkeit abhängig vom Multiplikator und Level
+                    let baseSpeed = 80 + (difficulty * 30);
+                    footX += baseSpeed * speedMultiplier * footDirection * dtSec;
+                    
+                    // Bande (hin und her)
+                    if (footX > 200) { footX = 200; footDirection = -1; }
+                    else if (footX < 50) { footX = 50; footDirection = 1; }
+
+                    // Bei Difficulty 3: Zuckt manchmal unvorhersehbar
+                    if (difficulty >= 3 && Math.random() < 0.02 * speedMultiplier) {
+                        footDirection *= -1;
+                    }
+                } else {
+                    // Stampfen (schneller mit höherem Speed Multiplier)
+                    footY += 500 * speedMultiplier * dtSec;
+
+                    if (footY + 55 >= canY - 20) {
+                        footY = canY - 65; // Auf Bodenhöhe einrasten
+                        
+                        // Kollisionsabfrage
+                        if (Math.abs(footX - canX + 10) < 28) {
+                            isCanCrushed = true;
+                            endMicrogame(true);
+                        } else {
+                            endMicrogame(false);
+                        }
+                    }
+                }
+            }
+            else if (gameState === 'RESULT') {
+                stateTimer -= dtSec;
+                if (stateTimer <= 0) {
+                    if (lives <= 0) {
+                        gameState = 'GAME_OVER';
+                    } else {
+                        startIntermission();
+                    }
+                }
+            }
+        }
+
+        function endMicrogame(won) {
+            gameState = 'RESULT';
+            stateTimer = 1.0; // Zeige Ergebnis für 1 Sekunde
+            if (won) {
+                resultMsg = "TREFFER!";
+                resultColor = "#55FF55";
+                score++;
+            } else {
+                resultMsg = "DANEBEN!";
+                resultColor = "#FF5555";
+                lives--;
+            }
+        }
+
+        // --- Eingabebehandlung ---
+        function handleInput(e) {
+            e.preventDefault();
+            if (gameState === 'START_SCREEN' || gameState === 'GAME_OVER') {
+                initNewGame();
+            } else if ((gameState === 'PLAYING' || gameState === 'COMMAND') && !isStomping) {
+                // Man kann sogar schon während "MACH PLATT!" drücken
+                if (gameState === 'COMMAND') gameState = 'PLAYING';
+                isStomping = true;
+            }
+        }
+
+        botCanvas.addEventListener('mousedown', handleInput);
+        botCanvas.addEventListener('touchstart', handleInput, { passive: false });
+        topCanvas.addEventListener('mousedown', handleInput);
+        topCanvas.addEventListener('touchstart', handleInput, { passive: false });
+
+        // --- Main Game Loop ---
+        function gameLoop(timestamp) {
+            if (!lastTime) lastTime = timestamp;
+            const deltaTime = timestamp - lastTime;
+            lastTime = timestamp;
+
+            update(deltaTime);
+            drawTopScreen();
+            drawBottomScreen();
+
+            requestAnimationFrame(gameLoop);
+        }
+
+        // Start
+        requestAnimationFrame(gameLoop);
+
+    </script>
+</body>
+</html>
